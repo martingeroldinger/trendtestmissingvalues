@@ -1,12 +1,4 @@
-# ============================================================
-# Rank-basierter gerichteter Trendtest unter MCAR (univariat)
-# mit drei Varianzschätzern: perm, sand, ht
-#unabhängig!
-# ============================================================
-
-# ---------------------------
-# Testfunktion
-# ---------------------------
+# Rank based trend test under MCAR simulation - independent setting
 
 library(dplyr)
 library(xtable)
@@ -19,19 +11,16 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
   if (is.null(lambda)) lambda <- rep(1L, length(y))
   stopifnot(length(y) == length(group), length(y) == length(lambda))
   
-  # nur beobachtete Werte
   keep <- (lambda == 1L) & !is.na(y) & !is.na(group)
-  if (!any(keep)) return(list(T = NA_real_, p = NA_real_))
+  if (!any(keep)) return(list(Test = NA_real_, p = NA_real_))
   
   y_obs <- y[keep]
   g_all <- group[keep]
   
-  # Gruppen 1..k
   groups <- sort(unique(group))
   g_idx  <- as.integer(factor(g_all, levels = groups))
   k <- length(groups)
   
-  #Gruppengrößen
   if (is.null(n_per_group)) {
     ni_nominal <- tabulate(as.integer(factor(group, levels = groups)), nbins = k)
   } else {
@@ -39,16 +28,13 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
   }
   
   N <- length(y_obs)
-  if (N <= 1) return(list(T = NA_real_, p = NA_real_))
+  if (N <= 1) return(list(Test = NA_real_, p = NA_real_))
   
-  # Midranks
   R <- rank(y_obs, ties.method = "average")
   Rbar <- (N + 1) / 2
   
-  # Beobachtete Gruppengrößen
   ni_obs <- tabulate(g_idx, nbins = k)
   
-  # Gewichte w_i basierend auf beobachteten ni_obs
   csum <- c(0L, cumsum(ni_obs))
   w <- numeric(k)
   for (i in seq_len(k)) {
@@ -66,14 +52,11 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
   } else {
     if (length(pi) == 1L) pi_vec <- rep(pi, k) else pi_vec <- pi
   }
-  if (any(is.na(pi_vec)) || any(pi_vec <= 0)) return(list(T = NA_real_, p = NA_real_))
+  if (any(is.na(pi_vec)) || any(pi_vec <= 0)) return(list(Test = NA_real_, p = NA_real_))
   m <- ni_nominal * pi_vec 
-  # from zeta = 1/ pi = mi/lambda_i -> lambda_i = mi*pi (i.e. we estimate the lambda_i??) 
-  #i.e. those are the expected counts and for w we use the observed ones
-  # why? Justify? 
 
   
-  # U-Statistik
+  # U
   sumR <- tapply(R, g_idx, sum)
   sumR <- as.numeric(sumR)
   if (length(sumR) < k) {
@@ -83,14 +66,13 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
   }
   U <- sum(w * (sumR - ni_obs * Rbar))
   
-  # Rangvarianz
-  VR_hat <- var(R)
+  VR_hat <- mean((R - Rbar)^2)
   
-  # Varianzschätzer
+  # variances
   if (var.type == "perm") {
     varU <- VR_hat * (N / (N - 1)) * sum(ni_obs * (w^2))
   } else if (var.type == "sand") {
-    if (any(ni_obs < 2L)) return(list(T = NA_real_, p = NA_real_))
+    if (any(ni_obs < 2L)) return(list(Test = NA_real_, p = NA_real_))
     S2i <- sapply(seq_len(k), function(i) {
       idx <- which(g_idx == i)
       ri  <- R[idx]
@@ -98,13 +80,10 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
     })
     varU <- sum(ni_obs * (w^2) * S2i)
   } else if (var.type == "ht") {
-    # HT: m_i = n_i * pi_i
     
-    #zeta <- 1/pi_vec
     zeta <- ni_nominal/ni_obs
-    varU <- VR_hat * (N / (N - 1)) * sum(ni_obs *zeta^2*(w^2))
-    
-    U <- sum(w * zeta*(sumR - ni_obs*Rbar))
+    varU <- VR_hat * (N / (N - 1)) * sum(ni_obs * zeta^2 * w_ht^2)
+    U    <- sum(w_ht * zeta * (sumR - ni_obs*Rbar))
   }
   
   if (!is.finite(varU) || varU <= 0) return(list(Test = NA_real_, p = NA_real_))
@@ -115,21 +94,20 @@ trend_test_mcar <- function(y, group, lambda = NULL, var.type=NULL,
   data.frame(Test = Test, p = p,var.type = var.type)
 }
 
-# ---------------------------
 # Simulation
-# ---------------------------
 simulate_once <- function(n, k, pi_obs, step_effect,
-                          distribution = "normal") {
+                          distribution = "normal", effect = "linear") {
   group <- rep(1:k, each = n)
+  shift <- if (effect == "linear") step_effect * (0:(k - 1)) else c(rep(0, k - 1), step_effect * (k - 1))
   if(distribution == "normal"){
-    mu <- step_effect * (0:(k - 1))
+    mu <- shift
     y  <- rnorm(k * n, mean = rep(mu, each = n), sd = 1)
   } else if (distribution =="exp"){
-    mean_exp <- 1 + step_effect * (0:(k - 1))
+    mean_exp <- 1 + shift
     rate <- 1 / mean_exp
     y <- rexp(k * n, rate = rep(rate, each = n))
   }
-  lambda <- rbinom(length(y), 1, prob = pi_obs)
+  lambda <- rbinom(length(y), 1, prob = rep(pi_obs, each = n))
   
   
   methods <- c("perm", "sand", "ht")
@@ -148,14 +126,14 @@ simulate_once <- function(n, k, pi_obs, step_effect,
 
 simulate_rate <- function(B = 2000, n, k, pi_obs=.8, step_effect=0,
                           alpha = 0.05, max_tries = 50 * B,
-                          distribution = c("normal", "exp")) {
+                          distribution = c("normal", "exp"), effect = "linear") {
   distribution <- match.arg(distribution)
-  
+
   kept <- 0L; rej_perm <- rep(0L, 1); rej_sand <- rep(0L, 1); rej_ht <- rep(0L, 1); tries <- 0L
   while (kept < B && tries < max_tries) {
     tries <- tries + 1L
-    out <- simulate_once(n=n, k=k, pi_obs=pi_obs, step_effect=step_effect, 
-                         distribution = distribution)
+    out <- simulate_once(n=n, k=k, pi_obs=pi_obs, step_effect=step_effect,
+                         distribution = distribution, effect = effect)
     
     
     if (!any(is.na(out$p))) {
@@ -171,83 +149,37 @@ simulate_rate <- function(B = 2000, n, k, pi_obs=.8, step_effect=0,
   list(rate = c(rate_perm, rate_sand, rate_ht), kept = kept, tries = tries)
 }
 
-#Calculate one scenario
-simulate_rate(B = 2000, n = 10, k = 4, pi_obs = 0.9,
-              step_effect = 0, alpha = 0.05,
-              distribution = "exp")
-
-
-
-# ---------------------------
-# Grid for different scenarios
-# ---------------------------
-set.seed(2025)
-
-ks   <- c(3,4)
-ns   <- c(10, 50, 100)
-pis  <- list(rep(0.9,4), rep(0.7,4), rep(0.5,4), c(0.9, 0.7, 0.5, 0.2), c(0.9, 0.7, 0.2, 0.2))
-effs <- c(0.00, 0.25, 0.50)
+B_SIM <- 2000
+ALPHA <- 0.05
+ks    <- c(3, 4)
+ns    <- c(10, 50, 100)
 dists <- c("normal", "exp")
+pis   <- list(rep(0.9, 4), rep(0.7, 4), rep(0.5, 4),
+              c(0.9, 0.7, 0.5, 0.2), c(0.9, 0.7, 0.2, 0.2))
 
+run_grid <- function(grid, effect, seed_offset) {
+  do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
+    k <- grid$k[i]; n <- grid$n[i]; eff <- grid$step[i]; d <- grid$dist[i]
+    pi0 <- pis[[grid$pi[i]]][1:k]
+    set.seed(seed_offset + i)                     
+    sim <- simulate_rate(B = B_SIM, n = n, k = k, pi_obs = pi0, step_effect = eff,
+                         alpha = ALPHA, distribution = d, effect = effect)
+    data.frame(effect_type = effect, distribution = d, k = k, n = n,
+               pi_idx = grid$pi[i], pi_obs = paste(pi0, collapse = ", "),
+               delta = eff, perm = sim$rate[1], sand = sim$rate[2], ht = sim$rate[3],
+               reps_used = sim$kept, tries = sim$tries,
+               discarded_share = 1 - sim$kept / sim$tries)
+  }))
+}
 
-grid <- expand.grid(k = ks, n = ns,  step = effs,
-                    pi = seq_along(pis),
-                    dist = dists,
-                    stringsAsFactors = FALSE)
+# Simulation 1: linear Trend 
+grid_lin <- expand.grid(k = ks, n = ns, step = c(0, 0.25, 0.50), pi = seq_along(pis),
+                        dist = dists, stringsAsFactors = FALSE)
+res_lin <- run_grid(grid_lin, effect = "linear", seed_offset = 2025)
 
-res_list <- lapply(seq_len(nrow(grid)), function(i) {
-  k   <- grid$k[i]
-  n   <- grid$n[i]
-  pi0 <- pis[[grid$pi[i]]]
-  eff <- grid$step[i]
-  d <- grid$dist[i]
-  if (length(pi0) < k) pi0 <- rep(pi0[1], k)
-  if (length(pi0) > k) pi0 <- pi0[1:k]
-  
-  sim <- simulate_rate(B = 2000, n = n, k = k, pi_obs = pi0,
-                       step_effect = eff, alpha = 0.05,
-                       distribution = d)
-  
-  data.frame(
-    k = k, n = n, pi_obs =  paste0(round(pi0,2), collapse=","), 
-    scenario = if (eff == 0) "Type I error" else "Power",
-    effect_per_step = eff,
-    perm = sim$rate[1],
-    sand = sim$rate[2],
-    ht = sim$rate[3],
-    distribution = d,
-    reps_used = sim$kept,
-    tries = sim$tries
-  )
-})
+# Simulation 2: only one effect in sprarsely group
+grid_last <- expand.grid(k = ks, n = ns, step = c(0.25, 0.50), pi = 4:5,
+                         dist = dists, stringsAsFactors = FALSE)
+res_last <- run_grid(grid_last, effect = "last", seed_offset = 5000)
 
-results <- do.call(rbind, res_list)
-
-results <- do.call(rbind, res_list) %>% 
-  mutate(pi_obs = ifelse(pi_obs %in% c("0.9,0.9,0.9",
-                                       "0.9,0.9,0.9,0.9"),0.9, pi_obs),
-         pi_obs = ifelse(pi_obs %in% c("0.7,0.7,0.7",
-                                       "0.7,0.7,0.7,0.7"),0.7, pi_obs),
-         pi_obs = ifelse(pi_obs %in% c("0.5,0.5,0.5",
-                                       "0.5,0.5,0.5,0.5"),0.5, pi_obs),
-         pi_obs = ifelse(pi_obs %in% c("0.2,0.2,0.2",
-                                       "0.2,0.2,0.2,0.2"),0.2, pi_obs),
-         pi_obs = ifelse(pi_obs %in% c("1,1,1",
-                                       "1,1,1,1"),1, pi_obs))
-
-results <- results[order(results$scenario, 
-                         results$k, results$n,
-                         results$pi_obs, results$effect_per_step), ] %>% 
-  arrange(pi_obs)
-
-
-print(xtable((results %>% 
-                filter(distribution=="normal") %>% 
-                mutate(distribution=NULL))[,1:8], type = "latex", digits=c(0,0,0,0,0,2,4,4, 4)),
-      include.rownames = F)
-
-print(xtable((results %>% 
-                filter(distribution=="exp") %>% 
-                mutate(distribution=NULL))[,1:8], type = "latex", digits=c(0,0,0,0,0,2,4,4, 4)),
-      include.rownames = F)
-
+results_all <- rbind(res_lin, res_last)
